@@ -1,0 +1,427 @@
+# Configuration file for Gemma-3n ARSL Fine-tuning with Cache-Augmented Generation
+# Experimental Setup for Academic Research
+
+# ============================================================================
+# Dataset Configuration
+# ============================================================================
+dataset:
+  name: "ARSL"
+  description: "Arabic Sign Language Image Dataset"
+  total_samples: 1000
+  image_format: "jpg"
+  annotation_format: "json"
+  language: "Arabic"
+  
+  paths:
+    data_dir: "./arsl_dataset"
+    image_dir: "./arsl_dataset/images"
+    annotations_file: "./arsl_dataset/annotations.json"
+    output_dir: "./gemma3n_arsl_output"
+  
+  splits:
+    train: 0.70  # 700 samples
+    validation: 0.15  # 150 samples
+    test: 0.15  # 150 samples
+  
+  preprocessing:
+    image_size: 224
+    normalize_mean: [0.485, 0.456, 0.406]  # ImageNet stats
+    normalize_std: [0.229, 0.224, 0.225]
+    augmentation:
+      enabled: true
+      rotation_range: 15
+      brightness_range: [0.8, 1.2]
+      contrast_range: [0.8, 1.2]
+      horizontal_flip: false  # Not suitable for sign language
+      vertical_flip: false
+
+# ============================================================================
+# Model Configuration
+# ============================================================================
+model:
+  name: "Gemma-3n"
+  # Note: Using PaliGemma as proxy until Gemma-3n is officially released
+  proxy_model: "google/paligemma-3b-pt-224"
+  
+  architecture:
+    type: "vision-language-model"
+    vision_encoder: "SigLIP"
+    language_decoder: "Gemma-2B"
+    total_parameters: "3B"
+    context_length: 8192
+    
+  quantization:
+    enabled: true
+    method: "8-bit"  # For memory efficiency
+    load_in_8bit: true
+    
+  dtype:
+    training: "float16"
+    inference: "float16"
+
+# ============================================================================
+# LoRA Configuration (Parameter-Efficient Fine-Tuning)
+# ============================================================================
+lora:
+  enabled: true
+  method: "LoRA"
+  
+  parameters:
+    rank: 16  # r: rank of low-rank matrices
+    alpha: 32  # scaling factor
+    dropout: 0.05
+    bias: "none"
+    task_type: "CAUSAL_LM"
+    
+  target_modules:
+    - "q_proj"  # Query projection
+    - "v_proj"  # Value projection
+    # Optional: Add more modules for full coverage
+    # - "k_proj"
+    # - "o_proj"
+    # - "gate_proj"
+    # - "up_proj"
+    # - "down_proj"
+  
+  trainable_params_percentage: 1.5  # ~1-2% of total parameters
+
+# ============================================================================
+# Training Configuration
+# ============================================================================
+training:
+  # Optimization
+  optimizer: "AdamW"
+  learning_rate: 2.0e-5
+  weight_decay: 0.01
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_epsilon: 1.0e-8
+  
+  # Learning rate schedule
+  lr_scheduler: "cosine"
+  warmup_steps: 100
+  warmup_ratio: 0.05
+  
+  # Batch configuration
+  per_device_train_batch_size: 8
+  per_device_eval_batch_size: 8
+  gradient_accumulation_steps: 4
+  effective_batch_size: 32  # 8 * 4
+  
+  # Training duration
+  num_epochs: 15
+  max_steps: -1  # -1 means use num_epochs
+  
+  # Regularization
+  dropout: 0.1
+  label_smoothing: 0.1
+  max_grad_norm: 1.0  # Gradient clipping
+  
+  # Mixed precision
+  fp16: true
+  bf16: false
+  
+  # Checkpointing
+  save_strategy: "steps"
+  save_steps: 100
+  save_total_limit: 3
+  load_best_model_at_end: true
+  
+  # Evaluation
+  evaluation_strategy: "steps"
+  eval_steps: 50
+  metric_for_best_model: "eval_loss"
+  greater_is_better: false
+  
+  # Early stopping
+  early_stopping:
+    enabled: true
+    patience: 3
+    threshold: 0.001
+  
+  # Logging
+  logging_strategy: "steps"
+  logging_steps: 10
+  report_to: "tensorboard"
+  
+  # Reproducibility
+  seed: 42
+  data_seed: 42
+
+# ============================================================================
+# Cache-Augmented Generation (CAG) Configuration
+# ============================================================================
+cache_augmented_generation:
+  enabled: true
+  description: "Efficient inference through caching visual and KV embeddings"
+  
+  cache_config:
+    max_cache_size: 256  # Maximum cached tokens
+    visual_cache_enabled: true
+    kv_cache_enabled: true
+    cross_attention_cache_enabled: true
+    
+  cache_management:
+    eviction_policy: "FIFO"  # First-In-First-Out
+    cache_sharing: "batch"  # Share cache across batch
+    quantize_cache: false  # INT8 quantization for cache
+    
+  optimization:
+    use_flash_attention: true
+    use_prefix_caching: true
+    incremental_decoding: true
+    
+  expected_speedup: "30-50%"
+  memory_reduction: "20-30%"
+
+# ============================================================================
+# Generation Configuration
+# ============================================================================
+generation:
+  max_length: 128
+  min_length: 10
+  
+  # Decoding strategy
+  num_beams: 4
+  do_sample: true
+  temperature: 0.7
+  top_k: 50
+  top_p: 0.9
+  repetition_penalty: 1.2
+  length_penalty: 1.0
+  
+  # Special tokens
+  pad_token_id: 0
+  bos_token_id: 1
+  eos_token_id: 2
+  
+  # Constraints
+  no_repeat_ngram_size: 3
+  early_stopping: true
+
+# ============================================================================
+# Evaluation Metrics
+# ============================================================================
+evaluation:
+  metrics:
+    # N-gram based
+    - name: "BLEU"
+      variants: ["bleu_1", "bleu_2", "bleu_3", "bleu_4"]
+      description: "Bilingual Evaluation Understudy"
+      
+    - name: "METEOR"
+      description: "Metric for Evaluation of Translation with Explicit ORdering"
+      
+    - name: "ROUGE"
+      variants: ["rouge_1", "rouge_2", "rouge_l"]
+      description: "Recall-Oriented Understudy for Gisting Evaluation"
+      
+    # Semantic metrics
+    - name: "CIDEr"
+      description: "Consensus-based Image Description Evaluation"
+      
+    - name: "SPICE"
+      description: "Semantic Propositional Image Caption Evaluation"
+      
+    - name: "CLIPScore"
+      description: "Vision-language similarity using CLIP"
+      
+    # Arabic-specific
+    - name: "AraBLEU"
+      description: "Arabic-adapted BLEU"
+      
+    - name: "Character Error Rate"
+      abbreviation: "CER"
+      
+    # Diversity metrics
+    - name: "Perplexity"
+      description: "Language model perplexity"
+      
+    - name: "Distinct-N"
+      variants: ["distinct_1", "distinct_2"]
+      description: "Ratio of unique n-grams"
+      
+    - name: "Self-BLEU"
+      description: "BLEU between generated captions"
+  
+  efficiency_metrics:
+    - "inference_time_ms"
+    - "tokens_per_second"
+    - "peak_memory_gb"
+    - "cache_hit_rate"
+    - "speedup_ratio"
+
+# ============================================================================
+# Ablation Studies
+# ============================================================================
+ablation_studies:
+  enabled: true
+  
+  experiments:
+    - name: "lora_rank"
+      parameter: "lora.parameters.rank"
+      values: [8, 16, 32, 64]
+      
+    - name: "learning_rate"
+      parameter: "training.learning_rate"
+      values: [1.0e-5, 2.0e-5, 5.0e-5]
+      
+    - name: "cache_size"
+      parameter: "cache_augmented_generation.cache_config.max_cache_size"
+      values: [128, 256, 512]
+      
+    - name: "fine_tuning_strategy"
+      parameter: "lora.enabled"
+      values: [true, false]  # LoRA vs full fine-tuning
+      
+    - name: "vision_encoder_frozen"
+      parameter: "model.vision_encoder_frozen"
+      values: [true, false]
+
+# ============================================================================
+# Hardware Configuration
+# ============================================================================
+hardware:
+  training:
+    gpu: "NVIDIA A100 40GB"
+    gpu_count: 1
+    cpu_cores: 16
+    ram_gb: 64
+    storage_gb: 500
+    
+  inference:
+    gpu: "NVIDIA T4 16GB"
+    cpu_cores: 8
+    ram_gb: 32
+
+# ============================================================================
+# Software Environment
+# ============================================================================
+environment:
+  python_version: "3.10+"
+  
+  dependencies:
+    pytorch: "2.1.0+"
+    transformers: "4.36.0+"
+    peft: "0.7.0+"
+    accelerate: "0.25.0+"
+    bitsandbytes: "0.41.0+"
+    datasets: "2.14.0+"
+    pillow: "10.0.0+"
+    numpy: "1.24.0+"
+    pandas: "2.0.0+"
+    
+  cuda_version: "11.8+"
+  cudnn_version: "8.7+"
+
+# ============================================================================
+# Baseline Models for Comparison
+# ============================================================================
+baselines:
+  models:
+    - name: "BLIP2"
+      source: "Salesforce"
+      
+    - name: "Florence-2"
+      source: "Microsoft"
+      
+    - name: "LLaVA"
+      variants: ["1.5", "1.6"]
+      
+    - name: "InternVL"
+      
+    - name: "PaliGemma-2"
+      
+    - name: "MolmoE-1B"
+      
+    - name: "Moondream"
+
+# ============================================================================
+# Experimental Hypotheses
+# ============================================================================
+hypotheses:
+  h1: "Fine-tuned Gemma-3n will outperform zero-shot baseline on ARSL dataset"
+  h2: "CAG will reduce inference time by 30-50% without significant quality degradation"
+  h3: "LoRA fine-tuning will achieve comparable results to full fine-tuning with <2% trainable parameters"
+  h4: "Model will generalize to unseen sign variations with BLEU-4 > 0.25"
+
+# ============================================================================
+# Expected Results
+# ============================================================================
+expected_results:
+  caption_quality:
+    bleu_4: [0.25, 0.35]
+    cider: [0.8, 1.2]
+    clip_score: [0.70, 0.80]
+    meteor: [0.30, 0.40]
+    
+  efficiency_gains:
+    inference_speedup: "30-50%"
+    memory_reduction: "20-30%"
+    throughput_increase: "40-60%"
+
+# ============================================================================
+# Ethical Considerations
+# ============================================================================
+ethics:
+  data_consent: true
+  privacy_protection: true
+  cultural_sensitivity: true
+  bias_monitoring: true
+  accessibility_focus: true
+  community_collaboration: true
+
+# ============================================================================
+# Reproducibility
+# ============================================================================
+reproducibility:
+  random_seeds:
+    python: 42
+    numpy: 42
+    pytorch: 42
+    
+  deterministic_algorithms: true
+  benchmark_mode: false
+  
+  documentation:
+    training_logs: true
+    hyperparameter_configs: true
+    model_checkpoints: true
+    sample_outputs: true
+
+# ============================================================================
+# Output Configuration
+# ============================================================================
+outputs:
+  save_predictions: true
+  save_metrics: true
+  save_visualizations: true
+  
+  formats:
+    predictions: "csv"
+    metrics: "json"
+    visualizations: "png"
+    
+  directories:
+    checkpoints: "./gemma3n_arsl_output/checkpoints"
+    logs: "./gemma3n_arsl_output/logs"
+    results: "./gemma3n_arsl_output/results"
+    visualizations: "./gemma3n_arsl_output/visualizations"
+
+# ============================================================================
+# Contact Information
+# ============================================================================
+contact:
+  researcher: "[Your Name]"
+  institution: "[Your Institution]"
+  email: "[Your Email]"
+  project_url: "[GitHub Repository]"
+
+# ============================================================================
+# Version Information
+# ============================================================================
+version:
+  config_version: "1.0"
+  experiment_version: "1.0"
+  last_updated: "2025-11-10"
+  status: "experimental"
